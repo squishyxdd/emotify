@@ -523,25 +523,30 @@ const API='https://yzcvmzyjoxtxrvtckfoa.supabase.co',KEY='eyJhbGciOiJIUzI1NiIsIn
 let sb=null,lobby=null,online={},pubRooms=[],only=null,sent='',beat=0;const me_=Math.random().toString(36).slice(2,10),qs_={};
 const say=m=>{const n=$('netmsg');if(n)n.textContent=m};
 function lib(){return new Promise((ok,no)=>{if(window.supabase)return ok();const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';s.onload=ok;s.onerror=()=>{s.remove();no()};document.head.append(s)})}
-async function connect(){await lib();if(sb)return;sb=window.supabase.createClient(API,KEY);lobby=sb.channel('lobby',{config:{presence:{key:me_}}});
-lobby.on('presence',{event:'sync'},()=>{pubRooms=[...new Set(Object.values(lobby.presenceState()).flat().map(m=>m.code))].filter(c=>/^\d{4}$/.test(c));list()}).subscribe(s=>{if(s==='SUBSCRIBED'&&net.room&&net.pub)lobby.track({code:net.room})})}
+const seenRooms={};
+const emit=(ch,event,payload)=>ch.send({type:'broadcast',event,payload});
+function rooms(){const now=Date.now();pubRooms=Object.keys(seenRooms).filter(c=>now-seenRooms[c]<7000);list()}
+async function connect(){await lib();if(sb)return;sb=window.supabase.createClient(API,KEY);lobby=sb.channel('lobby');
+lobby.on('broadcast',{event:'room'},({payload})=>{if(payload&&/^\d{4}$/.test(payload.code)){const fresh=!seenRooms[payload.code];seenRooms[payload.code]=Date.now();if(fresh)rooms()}}).subscribe()}
+setInterval(()=>{if(net.room&&net.pub&&lobby)emit(lobby,'room',{code:net.room});if(lobby&&$('rooms'))rooms();for(const d of team.slice())if(d.remote&&!d.npc&&Date.now()-d.seen>7000)drop(d.remote)},2500);
 function list(){const r=$('rooms');if(!r)return;r.textContent=pubRooms.length?'':'No public rooms right now.';for(const c of pubRooms)el('button',r,'Join '+c).onclick=()=>join(c,false)}
 function drop(id){const i=team.findIndex(d=>d.remote===id);if(i<0)return;const d=team.splice(i,1)[0];S.remove(d.G);for(const k in d.M)d.M[k].dispose()}
-function leave(){if(net.ch){sb.removeChannel(net.ch);if(lobby)lobby.untrack()}net.ch=net.room=null;for(const d of team.slice())if(d.remote&&!d.npc)drop(d.remote);$('code').hidden=true;$('chat').hidden=true;apply();drawBoard()}
-async function join(code,host,pub){if(net.busy)return;if(!/^\d{4}$/.test(code))return say('Enter a 4 digit code.');net.busy=true;say('Connecting…');
-const fail=m=>{net.busy=false;clearTimeout(wait);sb&&ch&&sb.removeChannel(ch);say(m)};let ch,wait=setTimeout(()=>fail('Could not connect. Check your internet and try again.'),9000);
-try{await connect()}catch(e){return fail('Could not load online mode. Check your internet.')}if(!net.busy)return;leave();ch=sb.channel('room:'+code,{config:{presence:{key:me_}}});let inRoom=false;
-ch.on('presence',{event:'sync'},()=>{if(inRoom||!net.busy)return;const o=Object.entries(ch.presenceState()).filter(([k])=>k!==me_);
-if(host&&o.length){fail('');return join(newCode(),true,pub)}if(!host&&!o.length)return fail('No room with that code.');if(o.length>=8)return fail('That room is full.');
-inRoom=true;net.busy=false;clearTimeout(wait);net.ch=ch;net.room=code;net.pub=host?pub:!!(o[0][1][0]||{}).pub;sent='';ch.track({pub:net.pub});if(net.pub)lobby.track({code});
-apply();showMenu(false);if(!mode)$('walk').onclick();setWorld(world);toStart();$('panel').hidden=true;const b=$('code');b.textContent='Room '+code+' · copy';b.hidden=false;chatRoom()})
-.on('presence',{event:'leave'},({key})=>drop(key)).on('broadcast',{event:'c'},({payload})=>{if(net.ch===ch)hearChat(payload)}).on('broadcast',{event:'p'},({payload})=>{if(net.ch===ch)hear(payload)}).subscribe(s=>{if(s==='CHANNEL_ERROR'&&net.busy)fail('Connection failed. Try again.')})}
+function leave(){if(net.ch){const ch=net.ch;Promise.resolve(emit(ch,'bye',{id:me_})).finally(()=>sb.removeChannel(ch))}net.ch=net.room=null;for(const d of team.slice())if(d.remote&&!d.npc)drop(d.remote);$('code').hidden=true;$('chat').hidden=true;apply();drawBoard()}
+async function join(code,host,pub){if(net.busy)return;if(!/^\d{4}$/.test(code))return say('Enter a 4 digit code.');net.busy=true;say('Connecting…');let ch=null,done=false;const others=new Map;
+const fail=m=>{done=true;net.busy=false;clearTimeout(wait);if(ch)sb.removeChannel(ch);say(m)};const wait=setTimeout(()=>fail('Could not connect (timed out). Try again.'),15000);
+try{await connect()}catch(e){return fail('Could not load online mode. An ad blocker may be blocking it.')}if(done)return;leave();ch=sb.channel('room:'+code);
+const enter=()=>{if(done)return;if(host&&others.size){fail('');return join(newCode(),true,pub)}if(!host&&!others.size)return fail('No room with that code. Check the host is still in it.');if(others.size>=8)return fail('That room is full.');
+done=true;net.busy=false;clearTimeout(wait);net.ch=ch;net.room=code;net.pub=host?pub:[...others.values()].some(Boolean);sent='';if(net.pub)emit(lobby,'room',{code});
+apply();showMenu(false);if(!mode)$('walk').onclick();setWorld(world);toStart();$('panel').hidden=true;const b=$('code');b.textContent='Room '+code+' · copy';b.hidden=false;chatRoom()};
+ch.on('broadcast',{event:'hello'},()=>{if(net.ch===ch){sent='';emit(ch,'here',{id:me_,pub:net.pub})}}).on('broadcast',{event:'here'},({payload})=>{if(payload&&payload.id!==me_)others.set(payload.id,!!payload.pub)})
+.on('broadcast',{event:'bye'},({payload})=>{if(payload)drop(payload.id)}).on('broadcast',{event:'c'},({payload})=>{if(net.ch===ch)hearChat(payload)}).on('broadcast',{event:'p'},({payload})=>{if(net.ch===ch)hear(payload)})
+.subscribe((status,err)=>{if(done)return;if(status==='SUBSCRIBED'){emit(ch,'hello',{id:me_});setTimeout(()=>{if(!done&&!others.size)emit(ch,'hello',{id:me_})},900);setTimeout(enter,2200)}else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')fail('Connection failed: '+status+(err&&err.message?' · '+err.message:''))})}
 const newCode=()=>String(1000+Math.random()*9000|0);
 const hex=c=>/^#[0-9a-f]{6}$/i.test(c)?c:'#888888';
 function hear(m){if(!m||m.id===me_||![m.x,m.y,m.z,m.h,m.amt,m.ph,m.w].every(Number.isFinite))return;let d=team.find(t=>t.remote===m.id);
 const l=m.look||{},sig=JSON.stringify(l);if(d&&d.sig!==sig){drop(m.id);d=null}
 if(!d){if(team.filter(t=>t.remote&&!t.npc).length>=8)return;const a={...DEF};for(const k of['shirt','pants','skin','hair','shoes'])a[k]=hex(l[k]);d=dancer(a,m.x,m.z);d.remote=m.id;d.sig=sig;d.st={...team[0].st,x:m.x,y:m.y,z:m.z};for(const k in d.hair)d.hair[k].visible=k===l.style;for(const k in d.acc)d.acc[k].visible=k===l.extra;gear(d,l.gear);team.push(d)}
-d.to=m}
+d.to=m;d.seen=Date.now()}
 function glide(d,dt){const m=d.to,s=d.st,k=1-Math.exp(-12*dt);for(const p of['x','y','z','amt','w'])s[p]+=(m[p]-s[p])*k;s.h=turn(s.h,m.h,k);s.ph+=(m.ph-s.ph)*k;s.air+=((m.air?1:0)-s.air)*k;s.sq=0;d.G.visible=m.world===world;d.own=!!(m.e&&EM[m.k]&&m.k!==key)}
 // friends doing a different emote are posed separately with their own dance
 function poseOthers(dt){const list=team.filter(d=>d.own);if(!list.length)return;const d0=D,q0=Q,keep=bones.map(b=>[b.t.clone(),b.p.clone(),b.v.clone(),b.on]);
